@@ -1,0 +1,6 @@
+{
+  "name": "Keuangan By Rohman",
+  "description": "Aplikasi pencatatan keuangan pribadi bergaya neon futuristik dengan database lokal, kalkulasi otomatis, grafik, laporan harian/mingguan/bulanan, serta backup dan restore data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
