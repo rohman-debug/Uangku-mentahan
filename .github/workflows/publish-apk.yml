@@ -1,0 +1,154 @@
+name: Publish Prebuilt Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - apk-distribution/app-debug.apk
+      - apk-distribution/app-debug.apk.sha256
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-and-release:
+    name: Validate & Publish Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate prebuilt APK and checksum
+        id: validate
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="apk-distribution/app-debug.apk"
+          SHA_PATH="apk-distribution/app-debug.apk.sha256"
+
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::APK file missing or empty: $APK_PATH"
+            echo "status=FAILED (APK missing or empty)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          if [ ! -s "$SHA_PATH" ]; then
+            echo "::error::Checksum file missing or empty: $SHA_PATH"
+            echo "status=FAILED (Checksum file missing or empty)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          echo "Verifying SHA-256 checksum..."
+          if ! (cd apk-distribution && sha256sum -c app-debug.apk.sha256); then
+            echo "::error::SHA-256 checksum mismatch for $APK_PATH"
+            exit 1
+          fi
+
+          echo "Verifying APK archive integrity..."
+          if ! unzip -tq "$APK_PATH"; then
+            echo "::error::APK archive integrity check failed for $APK_PATH"
+            exit 1
+          fi
+
+          APK_BYTES=$(stat -c '%s' "$APK_PATH")
+          APK_HUMAN=$(du -h "$APK_PATH" | awk '{print $1}')
+          APK_SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+
+          {
+            echo "apk_path=$APK_PATH"
+            echo "apk_bytes=$APK_BYTES"
+            echo "apk_human=$APK_HUMAN"
+            echo "apk_sha256=$APK_SHA256"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Validation succeeded: $APK_PATH ($APK_BYTES bytes, SHA-256: $APK_SHA256)"
+
+      - name: Prepare release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="debug-apk-build-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          APP_NAME="Keuangan By Rohman"
+          APP_ID="com.aistudio.keuanganrohman.kbrxmq"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"
+
+          {
+            echo "tag=$TAG"
+            echo "app_name=$APP_NAME"
+            echo "app_id=$APP_ID"
+            echo "release_url=$RELEASE_URL"
+            echo "download_url=$DOWNLOAD_URL"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release and upload APK
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          APP_NAME="${{ steps.meta.outputs.app_name }}"
+          APP_ID="${{ steps.meta.outputs.app_id }}"
+          APK_BYTES="${{ steps.validate.outputs.apk_bytes }}"
+          APK_HUMAN="${{ steps.validate.outputs.apk_human }}"
+          APK_SHA256="${{ steps.validate.outputs.apk_sha256 }}"
+          DOWNLOAD_URL="${{ steps.meta.outputs.download_url }}"
+
+          NOTES="$(printf '%s\n' \
+            "Prebuilt Android debug APK untuk **${APP_NAME}**." \
+            "" \
+            "- **Application ID:** \`${APP_ID}\`" \
+            "- **Release Tag:** \`${TAG}\`" \
+            "- **Asset:** \`app-debug.apk\`" \
+            "- **APK Size:** ${APK_HUMAN} (${APK_BYTES} bytes)" \
+            "- **SHA-256:** \`${APK_SHA256}\`" \
+            "- **Direct Download:** ${DOWNLOAD_URL}" \
+            "" \
+            "> APK ini adalah artefak build **debug** yang dikompilasi di lingkungan Android native Google AI Studio dan hanya divalidasi serta dipublikasikan oleh GitHub Actions." \
+          )"
+
+          gh release create "$TAG" \
+            "apk-distribution/app-debug.apk" \
+            --title "${APP_NAME} (${TAG})" \
+            --notes "$NOTES" \
+            --latest
+
+      - name: Write job summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOB_STATUS="${{ job.status }}"
+          if [ "$JOB_STATUS" = "success" ]; then
+            PUB_STATUS="SUCCESSFUL"
+          else
+            PUB_STATUS="FAILED"
+          fi
+
+          {
+            echo "## APK Release Publication Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| **Status** | ${PUB_STATUS} |"
+            echo "| **Application** | ${{ steps.meta.outputs.app_name }} |"
+            echo "| **Application ID** | \`${{ steps.meta.outputs.app_id }}\` |"
+            echo "| **Release Tag** | \`${{ steps.meta.outputs.tag }}\` |"
+            echo "| **APK Size** | ${{ steps.validate.outputs.apk_human }} (${{ steps.validate.outputs.apk_bytes }} bytes) |"
+            echo "| **SHA-256** | \`${{ steps.validate.outputs.apk_sha256 }}\` |"
+            if [ "$PUB_STATUS" = "SUCCESSFUL" ]; then
+              echo "| **Release Page** | ${{ steps.meta.outputs.release_url }} |"
+              echo "| **Direct Download** | ${{ steps.meta.outputs.download_url }} |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
